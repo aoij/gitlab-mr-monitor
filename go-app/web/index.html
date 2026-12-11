@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GitLab MR 任务监控</title>
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部纯白导航栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="/favicon.ico" alt="logo" class="brand-logo" />
+        <div class="brand-titles">
+          <div class="brand-name">GitLab MR 任务监控 <span class="engine-pill">Go 原生极速版</span></div>
+          <div class="brand-sub">通知 · 催审 · 自动代码审查统一工作台（F5 刷新 · 关闭窗口自动释放内存）</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="overallBadge" class="status-pill status-loading"><span class="dot"></span><span id="overallText">总体状态：读取中</span></span>
+        <button id="btnRefresh" class="btn btn-primary">立即刷新</button>
+        <button id="btnRunNotify" class="btn">执行通知任务</button>
+        <button id="btnSchedule" class="btn">执行计划</button>
+      </div>
+    </header>
+
+    <!-- 后台断连提示横幅（旧窗口失效或后台重启时自动展示） -->
+    <div id="disconnectedBanner" class="disconnect-banner" style="display:none">
+      <span>⚠ 监控后台已重启或退出，当前旧窗口连接已失效，请关闭本窗口并从右下角托盘重新打开。</span>
+      <button id="btnCloseStaleWin" class="btn btn-danger btn-xs">关闭此窗口</button>
+    </div>
+
+    <!-- 四张可点击 KPI 卡片 -->
+    <section class="kpi-grid">
+      <div class="kpi-card" data-nav="overview">
+        <div class="kpi-head"><span>监控任务</span><span class="kpi-dot" style="background:#2563eb"></span></div>
+        <div class="kpi-value" id="kpiTasks">-</div>
+        <div class="kpi-hint">点击查看任务总览</div>
+      </div>
+      <div class="kpi-card" data-nav="exceptions">
+        <div class="kpi-head"><span>当前健康</span><span class="kpi-dot" style="background:#16a34a"></span></div>
+        <div class="kpi-value" id="kpiHealthy">-</div>
+        <div class="kpi-hint">点击查看异常台账</div>
+      </div>
+      <div class="kpi-card" data-nav="autoreview">
+        <div class="kpi-head"><span>自动审查候选</span><span class="kpi-dot" style="background:#d97706"></span></div>
+        <div class="kpi-value" id="kpiPending">-</div>
+        <div class="kpi-hint">点击打开待审队列</div>
+      </div>
+      <div class="kpi-card" data-nav="history">
+        <div class="kpi-head"><span>近 30 天报告</span><span class="kpi-dot" style="background:#1e3a5f"></span></div>
+        <div class="kpi-value" id="kpiReports">-</div>
+        <div class="kpi-hint">点击检索历史报告</div>
+      </div>
+    </section>
+
+    <!-- 现代下划线主分段导航 -->
+    <nav class="seg-nav" id="mainNav">
+      <button class="seg-tab active" data-view="overview">任务总览</button>
+      <button class="seg-tab" data-view="autoreview">自动审查控制台</button>
+      <button class="seg-tab" data-view="history">历史审核报告 (30天)</button>
+      <button class="seg-tab" data-view="exceptions">异常记录</button>
+      <button class="seg-tab" data-view="logs">运行日志</button>
+      <div class="seg-spacer"></div>
+      <span class="refresh-stamp" id="lastRefreshLabel">正在同步...</span>
+    </nav>
+
+    <!-- 主内容区 -->
+    <main class="content">
+      <!-- 视图 1：任务总览 -->
+      <section class="view active" id="view-overview">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">任务运行状态</div>
+            <div class="inline-form">
+              <label class="checkbox-label zentao-toggle" title="MR 合并到 dev 并发完提测通知后：Task 自动完成并指派给提测通知人；Bug 自动解决并优先指派给创建人（创建人为本人时回退提测通知人）">
+                <input type="checkbox" id="autoZentaoCheck" checked />
+                <span>合 dev 自动流转禅道</span>
+              </label>
+              <span class="divider-v"></span>
+              <label class="muted-label" for="recipientSelect">提测通知人</label>
+              <select id="recipientSelect" class="select"></select>
+              <button id="btnSaveRecipient" class="btn btn-sm">保存</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="taskTable">
+              <thead>
+                <tr>
+                  <th style="width:136px">任务</th>
+                  <th style="width:66px;text-align:center">状态</th>
+                  <th style="width:74px;text-align:center">周期</th>
+                  <th style="width:158px;text-align:center">最近执行</th>
+                  <th style="width:158px;text-align:center">下次执行</th>
+                  <th style="width:58px;text-align:center" title="267009=运行中；2147946720=已跳过；2=DWS授权阻塞">结果码</th>
+                  <th>说明</th>
+                  <th style="width:162px;text-align:right">快捷操作</th>
+                </tr>
+              </thead>
+              <tbody id="taskTbody"></tbody>
+            </table>
+          </div>
+          <div class="detail-strip" id="taskDetailStrip">提示：单击任务行查看完整说明；双击进入对应日志或自动审查控制台。</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">合并提测扫描项目</div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>项目</th>
+                  <th style="width:22%;text-align:center">最近扫描</th>
+                  <th style="width:14%;text-align:center">监控集合</th>
+                  <th style="width:14%;text-align:center">已通知</th>
+                </tr>
+              </thead>
+              <tbody id="projectTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 2：自动审查控制台 -->
+      <section class="view" id="view-autoreview">
+        <div class="ar-status-card" id="arStatusCard">
+          <div class="ar-status-top">
+            <div class="ar-status-info">
+              <div class="ar-status-main" id="arStatusMain">正在加载自动审查状态...</div>
+              <div class="ar-status-sub" id="arStatusSub">最近执行：-</div>
+            </div>
+            <div class="btn-group">
+              <button id="btnArStop" class="btn btn-danger btn-sm" disabled>停止审查</button>
+              <button id="btnArToggleSched" class="btn btn-sm">暂停巡检</button>
+              <button id="btnArRunNow" class="btn btn-primary btn-sm">立即巡检</button>
+              <button id="btnArRefreshRemote" class="btn btn-sm">刷新列表</button>
+            </div>
+          </div>
+          <div class="ar-progress-wrap" id="arProgressWrap" style="display:none">
+            <div class="ar-progress-bar"><div class="ar-progress-fill" id="arProgressFill" style="width:0%"></div></div>
+            <div class="ar-progress-meta" id="arProgressMeta"></div>
+          </div>
+        </div>
+
+        <div class="card card-compact">
+          <div class="ar-config-row">
+            <div class="inline-form">
+              <label class="muted-label" for="arModelSelect">审查模型</label>
+              <select id="arModelSelect" class="select select-wide"></select>
+              <label class="muted-label" for="arEffortSelect">推理能力</label>
+              <select id="arEffortSelect" class="select"></select>
+              <button id="btnArSaveModel" class="btn btn-sm">保存模型</button>
+            </div>
+            <button id="btnArGotoHistory" class="btn btn-subtle btn-sm">历史审核报告 (30天)</button>
+          </div>
+        </div>
+
+        <div class="split-vertical" id="arSplit">
+          <div class="card split-top" id="arSplitTop">
+            <div class="card-header">
+              <div class="inline-form">
+                <span class="card-title">待审 MR 队列</span>
+                <input id="arSearch" class="input" placeholder="过滤 MR 号 / 标题 / 作者 / 分支..." />
+                <label class="checkbox-label"><input type="checkbox" id="arOnlyAttention" /> 仅看待处理</label>
+                <span class="muted-count" id="arQueueCount">共 0 条</span>
+              </div>
+              <div class="btn-group">
+                <button id="btnArSelectAll" class="btn btn-subtle btn-sm">全选可审</button>
+                <button id="btnArClearCheck" class="btn btn-subtle btn-sm">清空</button>
+                <button id="btnArOpenUrl" class="btn btn-subtle btn-sm">打开 MR</button>
+                <button id="btnArComments" class="btn btn-sm">评论管理</button>
+                <button id="btnArSubmit" class="btn btn-primary btn-sm">审核选中</button>
+              </div>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:42px;text-align:center">选</th>
+                    <th style="width:68px">MR</th>
+                    <th>PR 标题</th>
+                    <th style="width:86px">作者</th>
+                    <th style="width:18%">分支</th>
+                    <th style="width:20%">当前状态</th>
+                    <th style="width:158px;text-align:center">最后更新</th>
+                  </tr>
+                </thead>
+                <tbody id="arPendingTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="split-handle" data-split="ar"><span></span></div>
+
+          <div class="card split-bottom">
+            <div class="sub-tabs" id="arBottomTabs">
+              <button class="sub-tab active" data-sub="preview">选中 MR 报告预览</button>
+              <button class="sub-tab" data-sub="overview">本轮运行概况与过滤漏斗</button>
+              <div class="seg-spacer"></div>
+              <button id="btnArCopyReport" class="btn btn-subtle btn-xs" style="display:none;margin-right:6px">复制报告</button>
+              <button id="btnArOpenReportFile" class="btn btn-subtle btn-xs" style="display:none">打开本地报告</button>
+            </div>
+            <div class="preview-pane" id="arPreviewPane">
+              <div class="md-body" id="arReportMd">点击上方任意一条 MR，即可在此即时预览最新代码审查报告。</div>
+            </div>
+            <div class="preview-pane" id="arOverviewPane" style="display:none">
+              <pre class="plain-text" id="arOverviewPre">正在加载本轮运行概况...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 3：历史审核报告 (30天) -->
+      <section class="view" id="view-history">
+        <div class="card card-compact">
+          <div class="history-head">
+            <div class="card-title" id="histSummary">近 30 天审核报告加载中...</div>
+            <div class="inline-form">
+              <input id="histSearch" class="input" placeholder="搜索 MR 号 / PR 标题 / 模型..." />
+              <select id="histOutcome" class="select">
+                <option value="全部">全部结论</option>
+                <option value="审核通过">审核通过</option>
+                <option value="需要修复">需要修复</option>
+                <option value="审查超时">审查超时</option>
+                <option value="已批准">已批准</option>
+                <option value="其他">其他</option>
+              </select>
+              <button id="btnHistOpen" class="btn btn-primary btn-sm">打开报告</button>
+              <button id="btnHistLocate" class="btn btn-sm">定位目录</button>
+              <button id="btnHistCopy" class="btn btn-sm">复制路径</button>
+              <span class="muted-count" id="histCount"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-vertical" id="histSplit">
+          <div class="card split-top" id="histSplitTop">
+            <div class="table-wrap table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:158px">审核时间</th>
+                    <th style="width:66px">MR</th>
+                    <th>PR 标题</th>
+                    <th style="width:128px">结论</th>
+                    <th style="width:170px">风险分布</th>
+                    <th style="width:130px">模型</th>
+                    <th style="width:66px;text-align:center">能力</th>
+                  </tr>
+                </thead>
+                <tbody id="histTbody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="split-handle" data-split="hist"><span></span></div>
+          <div class="card split-bottom">
+            <div class="preview-pane">
+              <div class="md-body" id="histReportMd">选择上方任意一条报告查看完整审查详情。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 4：异常记录 -->
+      <section class="view" id="view-exceptions">
+        <div class="card card-full">
+          <div class="card-header">
+            <div class="inline-form">
+              <button id="btnOpenExcFile" class="btn btn-sm">打开异常日志文件</button>
+              <button id="btnCopyExc" class="btn btn-sm">复制内容</button>
+              <span class="muted-label">按任务故障指纹自动去重，超过 2MB 自动滚动轮转</span>
+            </div>
+          </div>
+          <pre class="log-box" id="exceptionPre">正在加载异常记录...</pre>
+        </div>
+      </section>
+
+      <!-- 视图 5：运行日志 -->
+      <section class="view" id="view-logs">
+        <div class="card card-full">
+          <div class="card-header">
+            <div class="sub-tabs inline-tabs" id="logSubTabs">
+              <button class="sub-tab active" data-log="0">合并提测通知</button>
+              <button class="sub-tab" data-log="1">审核通过提醒</button>
+              <button class="sub-tab" data-log="2">待审核催审</button>
+              <button class="sub-tab" data-log="3">自动审查</button>
+            </div>
+            <div class="inline-form">
+              <label class="muted-label" for="logTailSelect">末尾行数</label>
+              <select id="logTailSelect" class="select">
+                <option value="20">20</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+              <button id="btnOpenLogFile" class="btn btn-sm">打开当前日志</button>
+              <button id="btnOpenLogDir" class="btn btn-sm">打开目录</button>
+              <button id="btnCopyLog" class="btn btn-sm">复制日志</button>
+            </div>
+          </div>
+          <pre class="log-box" id="logPre">正在加载运行日志...</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 模态窗：设置执行计划 -->
+  <div class="modal-backdrop" id="scheduleModal" style="display:none">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title">设置执行计划</div>
+          <div class="modal-sub">调整 Windows 计划任务启停与巡检周期；通知类建议 2~5 分钟，自动审查建议 10~15 分钟。</div>
+        </div>
+        <button class="modal-close" data-close="scheduleModal">×</button>
+      </div>
+      <div class="modal-body">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="width:56px;text-align:center">启用</th>
+              <th>任务名称</th>
+              <th style="width:210px">下次执行时间</th>
+              <th style="width:130px">循环间隔（分钟）</th>
+            </tr>
+          </thead>
+          <tbody id="scheduleTbody"></tbody>
+        </table>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="scheduleModal">取消 (Esc)</button>
+        <button class="btn btn-primary" id="btnSaveSchedule">保存并生效</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态窗：异步评论管理 -->
+  <div class="modal-backdrop" id="commentModal" style="display:none">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title" id="commentModalTitle">评论管理</div>
+          <div class="modal-sub" id="commentModalStatus">正在加载评论...</div>
+        </div>
+        <button class="modal-close" data-close="commentModal">×</button>
+      </div>
+      <div class="modal-body modal-comment-body">
+        <div class="comment-toolbar">
+          <div class="btn-group">
+            <button id="btnCmtAll" class="btn btn-sm">全选</button>
+            <button id="btnCmtClear" class="btn btn-sm">清空</button>
+            <button id="btnCmtDelete" class="btn btn-danger btn-sm">删除选中并忽略</button>
+            <button id="btnCmtIgnore" class="btn btn-sm">仅忽略（保留评论）</button>
+            <label class="checkbox-label"><input type="checkbox" id="cmtOnlyUnresolved" checked /> 仅看未解决</label>
+          </div>
+          <div class="btn-group">
+            <button id="btnCmtRefresh" class="btn btn-sm">刷新</button>
+            <button id="btnCmtOpenMr" class="btn btn-subtle btn-sm">浏览器打开 MR</button>
+          </div>
+        </div>
+        <div class="table-wrap comment-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:42px;text-align:center">选</th>
+                <th style="width:62px;text-align:center">级别</th>
+                <th style="width:28%">文件</th>
+                <th style="width:56px;text-align:center">行</th>
+                <th>评论标题</th>
+                <th style="width:76px;text-align:center">状态</th>
+              </tr>
+            </thead>
+            <tbody id="commentTbody"></tbody>
+          </table>
+        </div>
+        <div class="comment-preview md-body" id="commentPreview">选择上方任意一条评论查看正文。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 待审 MR 自定义右键菜单 -->
+  <div id="mrContextMenu" class="ctx-menu" style="display:none">
+    <button class="ctx-item ctx-bold" data-ctx="audit">优先审核此 MR</button>
+    <button class="ctx-item" data-ctx="comments">打开评论管理</button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-ctx="openUrl">在浏览器打开 MR</button>
+    <button class="ctx-item" data-ctx="copyUrl">复制 MR 链接</button>
+    <button class="ctx-item" data-ctx="openReport">打开本地报告文件</button>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div id="toastStack" class="toast-stack"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

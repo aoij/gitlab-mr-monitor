@@ -1,0 +1,31 @@
+# 编译产物与备份
+*.exe
+*.dll
+*.so
+*.dylib
+*.bak*
+*.pre-update-*
+
+# 敏感配置与本地运行态数据
+config.ini
+recipients.json
+notification-settings.json
+reviewed_state.json
+opened_mr_filter_result*.json
+pending_review_candidates.json
+dingtalk_notify_ledger.json
+suppressed_comments.json
+run-status.json
+review-settings.json
+*.log
+*.tmp
+
+# 审查运行产物与缓存目录
+mr-*/
+cli-runs/
+manual-review-queue/
+backup/
+archive/
+__pycache__/
+*.pyc
+.pytest_cache/
